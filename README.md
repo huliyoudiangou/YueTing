@@ -105,9 +105,9 @@
 
 | 平台 | 下载文件 | 安装说明 |
 | :--- | :--- | :--- |
-| **Android（arm64）** | `YueTing-0.3.26-android.apk` | Android 7.0+ 直接安装；后续版本可在 App 内「设置 → 关于 → 检查更新」一键升级 |
-| **Windows 安装版** | `YueTing_0.1.0_x64-setup.exe` | 双击按向导安装（仅当前用户安装，无需管理员权限） |
-| **Windows 绿色版** | `YueTing_0.1.0_x64-portable.exe` | 单文件免安装，双击直接运行 |
+| **Android（arm64）** | `YueTing-0.3.27-android.apk` | Android 7.0+ 直接安装；后续版本可在 App 内「设置 → 关于 → 检查更新」一键升级 |
+| **Windows 安装版** | `YueTing_0.1.1_x64-setup.exe` | 双击按向导安装（仅当前用户安装，无需管理员权限） |
+| **Windows 绿色版** | `YueTing_0.1.1_x64-portable.exe` | 单文件免安装，双击直接运行 |
 
 每个 Release 均附带 `SHA256SUMS` 校验文件，可下载核对文件完整性。
 
@@ -190,6 +190,7 @@ android/app/src/main/kotlin/com/makizhang/yueting/
 
 此外：
 - 音频解码与 MP3 编码使用 [Symphonia](https://github.com/pdeljanov/Symphonia)（MPL-2.0）与 [LAME (mp3lame)](https://lame.sourceforge.io/)（LGPL）。
+。
 
 > [!IMPORTANT]
 > **免责声明**：本项目与喜马拉雅官方无任何关联，仅供个人学习与研究使用，请使用自有账号并遵守相关服务条款。

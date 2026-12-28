@@ -396,6 +396,7 @@ fun ShellScreen(
                         onResume = viewModel::playAlbumFrom,
                         onSubscribe = viewModel::setSubscribed,
                         onSelectRange = viewModel::setAlbumRange,
+                        onSetAscending = viewModel::setAlbumAscending,
                         onDownload = viewModel::downloadTracks,
                         onDownloadAlbum = { from, to -> viewModel.downloadOpenAlbum(from, to) },
                         onAutoDownload = { enabled ->

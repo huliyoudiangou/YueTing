@@ -12,7 +12,19 @@ import com.makizhang.yueting.model.Credentials
 import com.makizhang.yueting.model.XmlyException
 
 class XmlyClientTest {
-    private val server = MockWebServer().apply { start() }
+    private val server = MockWebServer().apply {
+        start()
+        // Album order metadata lookups are served directly so existing queued
+        // catalogue/detail responses stay aligned by page.
+        dispatcher = object : okhttp3.mockwebserver.QueueDispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                if (request.requestUrl?.encodedPath == "/mobile/v1/album/info") {
+                    return MockResponse().setBody("""{"ret":0,"isRecordDesc":false}""")
+                }
+                return super.dispatch(request)
+            }
+        }
+    }
     private val clock: () -> Instant = { Instant.parse("2026-11-10T00:00:00Z") }
     private val credentials = Credentials("123456&abcdef", "dev-1")
 
@@ -301,5 +313,47 @@ class XmlyClientTest {
             if (req.path?.startsWith("/mobile-album/album/detail") == true) detailCalls++
         }
         assertEquals(1, detailCalls, "album/detail should only be fetched once across pages")
+    }
+
+    @Test
+    fun `default descending album flips isAsc and returns natural ordinals`() {
+        // Replicates real album 68589357 (isRecordDesc=true, 1634 episodes).
+        val descServer = MockWebServer().apply { start() }
+        try {
+            val base = descServer.url("/").toString().removeSuffix("/")
+            descServer.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+                override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                    val path = request.requestUrl?.encodedPath ?: ""
+                    return when (path) {
+                        "/mobile/v1/album/info" -> MockResponse().setBody("""{"ret":0,"isRecordDesc":true,"title":"10分钟新闻早餐"}""")
+                        "/mobile/v1/album/track/v2" -> {
+                            val isAsc = request.requestUrl?.queryParameter("isAsc")
+                            val list = if (isAsc == "false") {
+                                """[{"trackId":101,"title":"第1集","duration":100,"albumId":998},{"trackId":102,"title":"第2集","duration":100,"albumId":998}]"""
+                            } else {
+                                """[{"trackId":900,"title":"第1634集","orderNo":1634,"duration":100,"albumId":998},{"trackId":899,"title":"第1633集","orderNo":1633,"duration":100,"albumId":998}]"""
+                            }
+                            MockResponse().setBody("""{"ret":0,"data":{"albumId":998,"pageId":1,"pageSize":2,"totalCount":1634,"list":$list}}""")
+                        }
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+            val c = XmlyClient(
+                http = XmlyHttp(),
+                credentials = null,
+                mobile = base,
+                searchOrigin = base,
+            )
+            val asc = c.album("998", page = 1, pageSize = 2, ascending = true)
+            assertEquals(listOf("101", "102"), asc.tracks.map { it.number })
+            assertEquals(listOf(1, 2), asc.tracks.map { it.orderNo })
+
+            val desc = c.album("998", page = 1, pageSize = 2, ascending = false)
+            assertEquals(listOf("900", "899"), desc.tracks.map { it.number })
+            assertEquals(listOf(1634, 1633), desc.tracks.map { it.orderNo })
+        } finally {
+            descServer.shutdown()
+        }
     }
 }

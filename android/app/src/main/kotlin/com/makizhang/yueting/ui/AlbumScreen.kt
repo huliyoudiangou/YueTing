@@ -78,6 +78,7 @@ fun AlbumScreen(
     onResume: (Track, Long) -> Unit = { track, _ -> onPlay(track) },
     onSubscribe: (String, Boolean) -> Unit,
     onSelectRange: (Int?, Int?) -> Unit,
+    onSetAscending: (Boolean) -> Unit = {},
     onDownload: (List<Track>) -> Unit = {},
     /** Downloads the whole open album, or only [from]..[to] when both are set. */
     onDownloadAlbum: (Int?, Int?) -> Unit = { _, _ -> },
@@ -348,6 +349,29 @@ fun AlbumScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Spacer(Modifier.weight(1f))
+                        // Sort toggle (ascending oldest-first / descending newest-first).
+                        Surface(
+                            onClick = { onSetAscending(!state.albumAscending) },
+                            shape = RoundedCornerShape(50),
+                            color = if (state.albumAscending) {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            } else {
+                                MaterialTheme.colorScheme.primaryContainer
+                            },
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    if (state.albumAscending) "正序 ↓" else "倒序 ↓",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(8.dp))
                         // Long serials page 200 at a time; the range picker both
                         // filters and fetches so 900..1000 is reachable.
                         Surface(

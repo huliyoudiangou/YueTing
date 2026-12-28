@@ -55,7 +55,7 @@ export function renderAlbumPage(ctx: PageContext, albumId: string): PageHandle {
   el.append(topBar, body);
 
   const pageSize = 200;
-  let ascending = true;
+  let ascending = localStorage.getItem('yueting_catalogue_ascending') !== '0';
   let album: Album | null = null;
   let tracks: Track[] = [];
   let total = 0;
@@ -339,6 +339,7 @@ export function renderAlbumPage(ctx: PageContext, albumId: string): PageHandle {
             style: 'font-size:13px;padding:7px 14px;min-height:34px;display:flex;align-items:center;gap:5px;',
             onclick: () => {
               ascending = !ascending;
+              try { localStorage.setItem('yueting_catalogue_ascending', ascending ? '1' : '0'); } catch { /* ignore */ }
               tracks = [];
               void loadFirst();
             },

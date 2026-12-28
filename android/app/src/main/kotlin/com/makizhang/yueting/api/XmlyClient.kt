@@ -41,6 +41,7 @@ class XmlyClient(
     val identity: String = credentials?.identity ?: ANONYMOUS
     private val albums = LinkedHashMap<String, Album>()
     private val albumDetailLocks = Any()
+    private val defaultDescFlags = HashMap<String, Boolean>()
     private val metadata = object : LinkedHashMap<String, Track>() {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Track>?): Boolean = size > 512
     }
@@ -267,6 +268,7 @@ class XmlyClient(
     fun album(albumId: String, page: Int = 1, pageSize: Int = XMLY_ALBUM_PAGE_SIZE, ascending: Boolean = true): AlbumPage {
         val number = xmlyIdentifier(albumId)
         paging(page, pageSize, XMLY_ALBUM_PAGE_SIZE)
+        val defaultDesc = albumDefaultDescending(number)
         val payload = http.get(
             mobile,
             "/mobile/v1/album/track/v2",
@@ -274,7 +276,8 @@ class XmlyClient(
                 "albumId" to number,
                 "pageId" to page.toString(),
                 "pageSize" to pageSize.toString(),
-                "isAsc" to ascending.toString(),
+                // The official isAsc toggle flips the album's default order, not absolute ASC.
+                "isAsc" to (ascending != defaultDesc).toString(),
                 "device" to "android",
                 "isQueryInvitationBrand" to "true",
             ),
@@ -417,6 +420,46 @@ class XmlyClient(
      * Album header metadata; the track page alone returns no album object, so
      * the title, anchor and intro come from the detail endpoint.
      */
+    /** Whether the album's default order in Ximalaya is newest-first (isRecordDesc). Cached per client. */
+    private fun albumDefaultDescending(number: String): Boolean {
+        synchronized(defaultDescFlags) {
+            defaultDescFlags[number]?.let { return it }
+        }
+        val cachedRaw = synchronized(albums) { albums[number] }?.raw?.get("isRecordDesc")
+        parseBoolFlag(cachedRaw)?.let { flag ->
+            synchronized(defaultDescFlags) { defaultDescFlags[number] = flag }
+            return flag
+        }
+        val payload = runCatching {
+            http.get(
+                mobile,
+                "/mobile/v1/album/info",
+                query = mapOf("albumId" to number, "device" to "android"),
+            )
+        }.getOrNull()
+        val flag = if (payload != null) {
+            parseBoolFlag(payload.opt("isRecordDesc"))
+                ?: parseBoolFlag(payload.optJSONObject("data")?.opt("isRecordDesc"))
+                ?: false
+        } else {
+            false
+        }
+        synchronized(defaultDescFlags) { defaultDescFlags[number] = flag }
+        return flag
+    }
+
+    private fun parseBoolFlag(v: Any?): Boolean? = when (v) {
+        null, JSONObject.NULL -> null
+        is Boolean -> v
+        is Number -> v.toInt() != 0
+        is String -> when (v.trim().lowercase()) {
+            "true", "1" -> true
+            "false", "0" -> false
+            else -> null
+        }
+        else -> null
+    }
+
     private fun albumDetail(album: String): Map<String, Any?> {
         val payload = runCatching {
             http.get(
@@ -1057,7 +1100,7 @@ class XmlyClient(
             album = (raw["albumTitle"] ?: raw["album_title"] ?: "").toString(),
             albumId = resolvedAlbum,
             duration = (raw["duration"] as? Number)?.toDouble() ?: 0.0,
-            orderNo = xmlyPositive(raw["orderNo"] ?: raw["orderNum"] ?: raw["order_no"]),
+            orderNo = officialPosition ?: xmlyPositive(raw["orderNo"] ?: raw["orderNum"] ?: raw["order_no"]),
             episode = xmlyPositive(raw["episode"]),
             isPaid = raw["isPaid"] as? Boolean ?: raw["is_paid"] as? Boolean,
             isAuthorized = raw["isAuthorized"] as? Boolean,

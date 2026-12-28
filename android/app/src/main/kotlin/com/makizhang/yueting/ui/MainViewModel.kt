@@ -74,6 +74,8 @@ data class UiState(
     val albumRangeStart: Int? = null,
     val albumRangeEnd: Int? = null,
     val albumRangeBusy: Boolean = false,
+    /** Whether the album catalogue list is shown oldest-first (true) or newest-first (false). */
+    val albumAscending: Boolean = true,
     val albumLoading: Boolean = false,
     /** Where this album was left off, when the cloud history knows about it. */
     val albumResume: HistoryRecord? = null,
@@ -368,6 +370,7 @@ class MainViewModel(private val context: Context, private val container: AppCont
             // Any stored account counts as signed in; the active one may be unset
             // after a partial import and must not look like a logout.
             signedIn = initialAccounts.isNotEmpty(),
+            albumAscending = container.catalogueAscending(),
             account = container.activeAccount ?: initialAccounts.firstOrNull()?.identity,
             accounts = initialAccounts,
             autoClaim = container.autoClaim(),
@@ -1311,6 +1314,7 @@ class MainViewModel(private val context: Context, private val container: AppCont
     }
 
     fun openAlbum(albumId: String) {
+        val asc = _state.value.albumAscending
         _state.update {
             it.copy(
                 album = null,
@@ -1318,13 +1322,16 @@ class MainViewModel(private val context: Context, private val container: AppCont
                 albumError = null,
                 albumSimilar = emptyList(),
                 albumSimilarLoading = true,
+                albumRangeStart = null,
+                albumRangeEnd = null,
+                albumRangeBusy = false,
             )
         }
         viewModelScope.launch {
             try {
                 val client = container.client(container.activeAccount)
                 val (page, resume) = coroutineScope {
-                    val detail = async(Dispatchers.IO) { client.album(albumId) }
+                    val detail = async(Dispatchers.IO) { client.album(albumId, ascending = asc) }
                     // One extra lookup beside the album fetch; it only decides how
                     // the big play button is labelled, so a failure stays harmless.
                     val where = async(Dispatchers.IO) {
@@ -1375,43 +1382,84 @@ class MainViewModel(private val context: Context, private val container: AppCont
      * that window needs. Long serials run to thousands of episodes while the
      * album endpoint pages 200 at a time, so jumping to 900..1000 has to fetch.
      */
+    /** Switches album list between ascending (oldest first) and descending (newest first). */
+    fun setAlbumAscending(ascending: Boolean) {
+        if (_state.value.albumAscending == ascending) return
+        container.setCatalogueAscending(ascending)
+        _state.update { it.copy(albumAscending = ascending) }
+        val openId = _state.value.album?.album?.id
+        if (!openId.isNullOrEmpty()) openAlbum(openId)
+    }
+
+    /**
+     * Fetches and filters an ordinal window [from]..[to] (1-based episode numbers).
+     *
+     * Episode ordinals (orderNo / officialPosition) always mean the natural
+     * ascending episode number: 1 = first episode, total = latest episode.
+     * Page math differs for ascending vs descending catalogues so descending
+     * albums never filter only the already-loaded newest page into an empty list.
+     */
     fun setAlbumRange(start: Int?, end: Int?) {
         val page = _state.value.album ?: return
+        val ascending = _state.value.albumAscending
         if (start == null || end == null) {
-            _state.update { it.copy(albumRangeStart = null, albumRangeEnd = null) }
+            _state.update { current ->
+                val p = current.album
+                val ordered = sortTracksForOrder(p?.tracks.orEmpty(), ascending)
+                current.copy(
+                    album = p?.let { pg -> com.makizhang.yueting.model.AlbumPage(pg.album, ordered, pg.page, pg.pageSize, pg.total) },
+                    albumRangeStart = null,
+                    albumRangeEnd = null,
+                )
+            }
             return
         }
         val total = maxOf(page.total, page.tracks.size)
         val from = start.coerceIn(1, total)
         val to = end.coerceIn(from, total)
-        if (page.tracks.size >= to) {
-            _state.update { it.copy(albumRangeStart = from, albumRangeEnd = to) }
+        val neededCount = to - from + 1
+        val localMatch = page.tracks.count { track ->
+            val ord = track.orderNo ?: return@count false
+            ord in from..to
+        }
+        if (localMatch >= neededCount) {
+            val ordered = sortTracksForOrder(page.tracks, ascending)
+            _state.update { current ->
+                val curPg = current.album ?: page
+                current.copy(
+                    album = com.makizhang.yueting.model.AlbumPage(curPg.album, ordered, curPg.page, curPg.pageSize, curPg.total),
+                    albumRangeStart = from,
+                    albumRangeEnd = to,
+                )
+            }
             return
         }
         _state.update { it.copy(albumRangeStart = from, albumRangeEnd = to, albumRangeBusy = true) }
+        val requestAscending = ascending
         viewModelScope.launch {
             try {
                 val size = com.makizhang.yueting.model.XMLY_ALBUM_PAGE_SIZE
-                val firstPage = (page.tracks.size / size) + 1
-                val lastPage = (to + size - 1) / size
+                // Interface page numbers for the requested natural ordinals in the active order.
+                val firstPage = ((if (requestAscending) from - 1 else total - to).coerceAtLeast(0)) / size + 1
+                val lastPage = (((if (requestAscending) to - 1 else total - from).coerceAtLeast(0)) / size + 1).coerceAtLeast(firstPage)
                 val merged = withContext(Dispatchers.IO) {
                     val client = container.client(container.activeAccount)
                     var tracks = page.tracks
                     for (index in firstPage..lastPage) {
-                        val next = client.album(page.album.id, page = index)
+                        val next = client.album(page.album.id, page = index, ascending = requestAscending)
                         tracks = (tracks + next.tracks).distinctBy { track -> track.id }
                     }
-                    tracks.sortedBy { track -> track.orderNo ?: Int.MAX_VALUE }
+                    sortTracksForOrder(tracks, requestAscending)
                 }
                 _state.update { current ->
-                    val existing = current.album ?: return@update current
+                    if (current.album?.album?.id != page.album.id) return@update current
                     current.copy(
                         album = com.makizhang.yueting.model.AlbumPage(
-                            album = existing.album,
+                            album = current.album.album,
                             tracks = merged,
-                            page = existing.page,
-                            pageSize = existing.pageSize,
-                            total = existing.total,
+                            page = current.album.page,
+                            pageSize = current.album.pageSize,
+                            total = current.album.total,
                         ),
                         albumRangeBusy = false,
                     )
@@ -1420,6 +1468,11 @@ class MainViewModel(private val context: Context, private val container: AppCont
                 _state.update { it.copy(albumRangeBusy = false, message = describe(error)) }
             }
         }
+    }
+
+    private fun sortTracksForOrder(list: List<Track>, ascending: Boolean): List<Track> {
+        return if (ascending) list.sortedBy { it.orderNo ?: Int.MAX_VALUE }
+        else list.sortedByDescending { it.orderNo ?: Int.MIN_VALUE }
     }
 
     // ------------------------------------------------------------------ player

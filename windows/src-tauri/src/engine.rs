@@ -21,7 +21,7 @@ use crate::session;
 use crate::storage::AppStorage;
 use crate::ui_state;
 
-pub const APP_VERSION: &str = "0.1.0";
+pub const APP_VERSION: &str = "0.1.1";
 
 /// Bridges ledger quota calls to the right per-account XmlyClient.
 struct ApiQuotaSource {
@@ -1834,5 +1834,40 @@ mod resume_choice_tests {
         assert_eq!(choose_resume_ms(None, cloud), (480_000, "cloud"));
         // Neither -> 0.
         assert_eq!(choose_resume_ms(None, None), (0, "none"));
+    }
+}
+
+/// Computes 1-based inclusive album API page range to fetch for natural episode
+/// ordinals [from, to] when requesting pages in the given display order.
+pub fn album_range_page_span(
+    from: i32,
+    to: i32,
+    total: i32,
+    page_size: i32,
+    ascending: bool,
+) -> (i32, i32) {
+    let size = page_size.max(1);
+    let total = total.max(1);
+    let f = from.clamp(1, total);
+    let t = to.clamp(f, total);
+    let first = if ascending { f - 1 } else { total - t };
+    let last = if ascending { t - 1 } else { total - f };
+    ((first.max(0) / size) + 1, (last.max(0) / size) + 1)
+}
+#[cfg(test)]
+mod album_order_tests {
+    use super::*;
+
+    #[test]
+    fn range_pages_for_descending_and_default_desc_albums() {
+        // total=500, size=200, window 1..100 in ascending display -> page 1.
+        assert_eq!(album_range_page_span(1, 100, 500, 200, true), (1, 1));
+        // window 401..500 in ascending display -> page 3.
+        assert_eq!(album_range_page_span(401, 500, 500, 200, true), (3, 3));
+        // window 1..100 natural ordinals fetched via descending pages -> tail pages 3..3
+        // (positions 401..500 map to official ordinals 100..1).
+        assert_eq!(album_range_page_span(1, 100, 500, 200, false), (3, 3));
+        // window 401..500 natural ordinals via descending pages -> page 1 (ordinals 500..301).
+        assert_eq!(album_range_page_span(401, 500, 500, 200, false), (1, 1));
     }
 }

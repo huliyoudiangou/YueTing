@@ -32,7 +32,7 @@ jobs:
         run: sh android/gradlew -p android :app:testDebugUnitTest
 
   signed:
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.version.outputs.version }}

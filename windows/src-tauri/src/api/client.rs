@@ -285,6 +285,8 @@ pub fn origin_headers(origin: &str) -> BTreeMap<String, String> {
 pub(crate) struct Cache {
     pub(crate) albums: HashMap<String, Album>,
     pub(crate) order: VecDeque<String>,
+    pub(crate) desc_flags: HashMap<String, bool>,
+    pub(crate) detail_maps: HashMap<String, Map<String, Value>>,
 }
 
 pub(crate) struct Inner {
@@ -334,6 +336,8 @@ impl XmlyClient {
                 cache: Mutex::new(Cache {
                     albums: HashMap::new(),
                     order: VecDeque::new(),
+                    desc_flags: HashMap::new(),
+                    detail_maps: HashMap::new(),
                 }),
             }),
         }
@@ -702,11 +706,12 @@ impl XmlyClient {
     ) -> Result<AlbumPage, AppError> {
         let number = xmly_identifier(album_id)?;
         paging_check(page, page_size, XMLY_ALBUM_PAGE_SIZE)?;
+        let default_desc = self.album_default_descending(&number);
         let q = query_map(&[
             ("albumId", number.clone()),
             ("pageId", page.to_string()),
             ("pageSize", page_size.to_string()),
-            ("isAsc", ascending.to_string()),
+            ("isAsc", (ascending != default_desc).to_string()),
             ("device", "android".to_string()),
             ("isQueryInvitationBrand", "true".to_string()),
         ]);
@@ -786,14 +791,17 @@ impl XmlyClient {
             }
             let _order = album_order(map);
             let position = (page - 1) * page_size + index as i32 + 1;
-            let _official = if ascending {
+            let official = if ascending {
                 Some(position)
             } else if total > 0 {
                 Some(total - position + 1)
             } else {
                 None
             };
-            if let Some(t) = track_from_api(&Value::Object(map.clone()), &number) {
+            if let Some(mut t) = track_from_api(&Value::Object(map.clone()), &number) {
+                if let Some(pos) = official {
+                    t.order_no = Some(pos);
+                }
                 tracks.push(t);
             }
         }
@@ -803,7 +811,23 @@ impl XmlyClient {
             Some(obj) => obj.clone(),
             None => data.clone(),
         };
-        for (k, v) in self.album_detail(&number) {
+        let detail_cached = lock_mutex(&self.inner.cache)
+            .detail_maps
+            .get(&number)
+            .cloned();
+        let detail_map = match detail_cached {
+            Some(m) => m,
+            None => {
+                let fresh = self.album_detail(&number);
+                if !fresh.is_empty() {
+                    lock_mutex(&self.inner.cache)
+                        .detail_maps
+                        .insert(number.clone(), fresh.clone());
+                }
+                fresh
+            }
+        };
+        for (k, v) in detail_map {
             merged.insert(k, v);
         }
         let mut album = album_from_api(&Value::Object(merged), &number).unwrap_or_else(|| Album {
@@ -908,6 +932,48 @@ impl XmlyClient {
             return 0;
         };
         json_i64(payload.get("data").and_then(|d| d.get("totalCount"))).unwrap_or(0) as i32
+    }
+
+    /// Whether the album defaults to descending order on Ximalaya (`isRecordDesc`).
+    fn album_default_descending(&self, number: &str) -> bool {
+        if let Some(flag) = lock_mutex(&self.inner.cache).desc_flags.get(number) {
+            return *flag;
+        }
+        let q = query_map(&[
+            ("albumId", number.to_string()),
+            ("device", "android".to_string()),
+        ]);
+        let flag = self
+            .req_get(
+                &self.inner.mobile,
+                "/mobile/v1/album/info",
+                &q,
+                false,
+                true,
+                false,
+            )
+            .ok()
+            .and_then(|payload| {
+                fn parse_flag(v: Option<&Value>) -> Option<bool> {
+                    match v {
+                        Some(Value::Bool(b)) => Some(*b),
+                        Some(Value::Number(n)) => Some(n.as_i64().unwrap_or(0) != 0),
+                        Some(Value::String(s)) => match s.trim().to_lowercase().as_str() {
+                            "true" | "1" => Some(true),
+                            "false" | "0" => Some(false),
+                            _ => None,
+                        },
+                        _ => None,
+                    }
+                }
+                parse_flag(payload.get("isRecordDesc"))
+                    .or_else(|| parse_flag(payload.get("data").and_then(|d| d.get("isRecordDesc"))))
+            })
+            .unwrap_or(false);
+        lock_mutex(&self.inner.cache)
+            .desc_flags
+            .insert(number.to_string(), flag);
+        flag
     }
 
     fn album_detail(&self, album: &str) -> Map<String, Value> {

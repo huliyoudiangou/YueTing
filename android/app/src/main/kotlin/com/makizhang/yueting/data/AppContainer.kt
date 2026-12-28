@@ -726,6 +726,18 @@ class AppContainer(context: Context) {
         }
     }
 
+    /** Catalogue display order preference: true = ascending (oldest first), false = descending. */
+    fun catalogueAscending(): Boolean = store.state().optJSONObject("settings")
+        ?.optJSONObject("playback")?.optBoolean("catalogueAscending", true) ?: true
+
+    fun setCatalogueAscending(ascending: Boolean) {
+        store.transaction { state ->
+            val settings = state.optJSONObject("settings") ?: org.json.JSONObject().also { state.put("settings", it) }
+            val playback = settings.optJSONObject("playback") ?: org.json.JSONObject().also { settings.put("playback", it) }
+            playback.put("catalogueAscending", ascending)
+        }
+    }
+
     fun setEffect(preset: String, strength: Int) {
         store.transaction { state ->
             val settings = state.optJSONObject("settings") ?: org.json.JSONObject().also { state.put("settings", it) }

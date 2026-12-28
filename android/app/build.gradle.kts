@@ -48,8 +48,8 @@ android {
         applicationId = "com.makizhang.yueting"
         minSdk = 24
         targetSdk = 35
-        versionCode = 55
-        versionName = "0.3.26"
+        versionCode = 56
+        versionName = "0.3.27"
         ndk { abiFilters += listOf("arm64-v8a") }
         resourceConfigurations += listOf("zh", "en")
     }
