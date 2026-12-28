@@ -1,0 +1,571 @@
+package com.makizhang.yueting.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Headphones
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.makizhang.yueting.data.AppContainer
+import com.makizhang.yueting.ui.theme.ThemedContent
+
+private enum class Destination { Home, Listening, Downloads, Settings }
+
+private val navItems = listOf(
+    FloatingNavItem("发现", Icons.Filled.Home, Icons.Outlined.Home),
+    FloatingNavItem("听过", Icons.Filled.Headphones, Icons.Outlined.Headphones),
+    FloatingNavItem("下载", Icons.Filled.Download, Icons.Outlined.Download),
+    FloatingNavItem("设置", Icons.Filled.Settings, Icons.Outlined.Settings),
+)
+
+@Composable
+fun ShellScreen(
+    container: AppContainer,
+    oledBlack: Boolean,
+    onOledBlackChange: (Boolean) -> Unit,
+    onThemeModeChange: (String) -> Unit = {},
+    onAppearanceChange: (dynamic: Boolean, seed: Int) -> Unit = { _, _ -> },
+) {
+    val context = LocalContext.current
+    val viewModel: MainViewModel = viewModel { MainViewModel(context, container) }
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    // The page is recorded once per frame so the floating bars can sample and
+    // blur the part underneath themselves (real frosted glass).
+    val backdrop = androidx.compose.ui.graphics.rememberGraphicsLayer()
+    var selectedIndex by rememberSaveable { mutableStateOf(0) }
+    var playerOpen by rememberSaveable { mutableStateOf(false) }
+    var themeMode by remember { mutableStateOf(viewModel.themeMode()) }
+    val snackbar = remember { SnackbarHostState() }
+    val selected = Destination.entries[selectedIndex]
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    // The mini player only exists while a track is loaded, so an untouched app
+    // has no idle placeholder bar floating above the nav pill.
+    val playerVisible = state.playingTitle != null
+    // An opened album is an overlay above whichever tab started it, so 听过 can
+    // open albums too and come back to its own list.
+    val albumOpen = state.album != null || state.albumLoading || state.albumError != null
+    val userOpen = state.userPage != null || state.userLoading || state.userError != null
+    // The content scrolls under the floating bars, so it needs matching bottom room.
+    // 12dp bottom gap + 64dp dock + 12dp breathing room; with a mini player add
+    // its 8dp gap and its own height above the dock.
+    val contentBottom = navBottom + 88.dp + if (playerVisible) 78.dp else 0.dp
+
+    // PiliPlus style: bars retract while the user reads down a list and return
+    // on the first upward drag (or when playback starts / a page changes).
+    var barsHidden by remember { mutableStateOf(false) }
+    val barsAlpha by animateFloatAsState(
+        targetValue = if (barsHidden) 0f else 1f,
+        animationSpec = tween(durationMillis = 220),
+        label = "barsAlpha",
+    )
+    val barsOffset by animateFloatAsState(
+        targetValue = if (barsHidden) 140f else 0f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "barsOffset",
+    )
+    val barsVisible = !barsHidden
+
+    LaunchedEffect(Unit) {
+        if (state.channels.isEmpty()) viewModel.loadHome()
+        viewModel.refreshListening()
+        viewModel.refreshBookmarks()
+    }
+
+    LaunchedEffect(state.dynamicColor, state.seedColor) {
+        onAppearanceChange(state.dynamicColor, state.seedColor)
+    }
+
+    LaunchedEffect(state.message) {
+        val message = state.message ?: return@LaunchedEffect
+        snackbar.showSnackbar(message)
+        viewModel.dismissMessage()
+    }
+
+    // Any navigation resets the retracted state so the bar never stays lost.
+    LaunchedEffect(selectedIndex, albumOpen, userOpen, playerOpen) {
+        barsHidden = false
+    }
+
+    // The tab shows freshly played episodes, so it is re-read on every visit.
+    LaunchedEffect(selected) {
+        if (selected == Destination.Listening) viewModel.refreshHistory()
+    }
+
+    // Leaving the foreground is the last reliable moment to persist progress.
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> viewModel.onAppBackgrounded()
+                androidx.lifecycle.Lifecycle.Event.ON_START -> viewModel.onAppForegrounded()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    BackHandler(enabled = playerOpen || albumOpen || userOpen || selected != Destination.Home) {
+        when {
+            playerOpen -> playerOpen = false
+            albumOpen -> viewModel.closeAlbum()
+            userOpen -> viewModel.closeUser()
+            selected != Destination.Home -> selectedIndex = 0
+        }
+    }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            // The window draws behind the status bar and the notch, so the root
+            // paints the theme colour there instead of leaving it to the system.
+            .background(MaterialTheme.colorScheme.surface),
+    ) {
+        // Everything the shell draws — tabs, mini player, nav pill, overlays —
+        // inherits the theme text colour from here. Without it, any Text that
+        // does not set its own colour falls back to Compose's default black.
+        ThemedContent(textScale = state.textScale) {
+        val topInset = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+        // Only the pages are recorded as the backdrop; the bars must stay
+        // outside this box: if they were part of the recorded content they
+        // would blur themselves, and the top of the panel would show a bright
+        // band made from its own edge instead of the page behind it.
+        Box(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize().glassBackdropSource(backdrop)) {
+            AnimatedContent(
+                targetState = selected,
+                transitionSpec = {
+                    fadeIn(tween(200)) togetherWith fadeOut(tween(140))
+                },
+                label = "tabTransition",
+            ) { destination ->
+                when (destination) {
+                    Destination.Home -> Box(Modifier.fillMaxSize().then(topInset)) {
+                        HomeScreen(
+                        state = state,
+                        bottomInset = contentBottom,
+                        onSearch = viewModel::search,
+                        onSearchMore = viewModel::searchMore,
+                        onClearSearch = viewModel::clearSearch,
+                        onRefreshHome = viewModel::loadHome,
+                        onOpenAlbum = viewModel::openAlbum,
+                        onPlay = { viewModel.playInAlbum(it) },
+                        onSelectChannel = viewModel::selectChannel,
+                        onSelectTab = viewModel::selectTab,
+                        onSelectCategory = viewModel::selectCategory,
+                        onSelectSubcategory = viewModel::selectSubcategory,
+                        onSelectCategorySort = viewModel::selectCategorySort,
+                        onLoadMoreCategory = viewModel::loadMoreCategoryAlbums,
+                        onMoveCategory = viewModel::moveCategory,
+                        onHideCategory = viewModel::hideCategory,
+                        onShowCategory = viewModel::showCategory,
+                        onResetCategories = viewModel::resetCategories,
+                        onSelectRanking = viewModel::selectRanking,
+                        onLoadMoreRanking = viewModel::loadMoreRankingAlbums,
+                        onEnsureRankings = viewModel::ensureRankings,
+                        onMoveChannel = viewModel::moveChannel,
+                        onHideChannel = viewModel::hideChannel,
+                        onShowChannel = viewModel::showChannel,
+                        onResetChannels = viewModel::resetChannels,
+                        barsVisible = barsVisible,
+                        onBarsHidden = { barsHidden = it },
+                    )
+                    }
+
+                    Destination.Listening -> Box(Modifier.fillMaxSize().then(topInset)) {
+                        ListeningScreen(
+                        state = state,
+                        bottomInset = contentBottom,
+                        onRefresh = viewModel::refreshListening,
+                        onRefreshHistory = viewModel::refreshHistory,
+                        onOpenAlbum = viewModel::openAlbum,
+                        // History rows always resolve through their album: the
+                        // saved position may legitimately be zero, and routing
+                        // those to the update feed made the tap do nothing.
+                        onPlay = { track, positionMs -> viewModel.playInAlbum(track, positionMs) },
+                        onPlayUpdate = viewModel::playUpdates,
+                        onUnsubscribe = { viewModel.setSubscribed(it, false) },
+                        onUnfavorite = { viewModel.setFavorite(it, false) },
+                        onLoadMoreUpdates = viewModel::loadMoreUpdates,
+                        onLoadMoreSubscriptions = viewModel::loadMoreSubscriptions,
+                        onLoadMoreFavorites = viewModel::loadMoreFavorites,
+                        onRemoveBookmark = viewModel::removeBookmark,
+                        onUpdateBookmarkNote = viewModel::updateBookmarkNote,
+                        onDeleteHistory = viewModel::deleteHistory,
+                        onTabOrder = viewModel::setListeningTabOrder,
+                        barsVisible = barsVisible,
+                        onBarsHidden = { barsHidden = it },
+                    )
+                    }
+
+                    Destination.Downloads -> Box(Modifier.fillMaxSize().then(topInset)) {
+                        DownloadsPage(
+                            tasks = state.downloads,
+                            bottomInset = contentBottom,
+                            header = { title, onBack -> DownloadsTabHeader(title, onBack) },
+                            onExit = {},
+                            onPlay = { viewModel.play(it) },
+                            onPause = viewModel::pauseDownload,
+                            onResume = viewModel::resumeDownload,
+                            onRemove = viewModel::removeDownload,
+                            onPauseMany = viewModel::pauseDownloads,
+                            onResumeMany = viewModel::resumeDownloads,
+                            onRemoveMany = viewModel::removeDownloads,
+                            onClearFinished = viewModel::clearFinishedDownloads,
+                        )
+                    }
+
+                    Destination.Settings -> SettingsScreen(
+                        state = state,
+                        bottomInset = contentBottom,
+                        themeMode = themeMode,
+                        oledBlack = oledBlack,
+                        onSignIn = viewModel::signIn,
+                        onSignOut = viewModel::signOut,
+                        onThemeMode = {
+                            themeMode = it
+                            onThemeModeChange(it)
+                            viewModel.setThemeMode(it)
+                        },
+                        onOledBlack = onOledBlackChange,
+                        onSetPrimary = viewModel::setPrimaryAccount,
+                        onSwitchAccount = viewModel::switchAccount,
+                        onCopyCookie = viewModel::copyCookie,
+                        onRemoveAccount = viewModel::removeAccount,
+                        onQueryQuota = viewModel::queryQuota,
+                        onClaimOnce = viewModel::claimOnce,
+                        onResumeRewards = viewModel::resumeRewards,
+                        onAutoClaim = viewModel::setAutoClaim,
+                        onSyncProfile = { viewModel.syncProfiles(manual = true) },
+                        onRenameAccount = viewModel::renameAccount,
+                        onQuality = viewModel::setQuality,
+                        onEffect = viewModel::setEffect,
+                        onEffectStrength = viewModel::setEffectStrength,
+                        onVolumeBoostEnabled = viewModel::setVolumeBoostEnabled,
+                        onSkipTrim = viewModel::setSkipTrim,
+                        onDanmakuEnabled = viewModel::setDanmakuEnabled,
+                        onCheckUpdate = viewModel::checkUpdate,
+                        onDownloadUpdate = viewModel::downloadUpdate,
+                        onInstallUpdate = viewModel::installUpdate,
+                        onMirror = viewModel::setUpdateMirror,
+                        onAutoCheckUpdate = viewModel::setAutoCheckUpdate,
+                        onOpenLink = viewModel::openLink,
+                        onDismissUpdate = viewModel::clearUpdateResult,
+                        onDynamicColor = viewModel::setDynamicColor,
+                        onSeedColor = viewModel::setSeedColor,
+                        onOpenSocial = viewModel::openSocial,
+                        onPauseDownload = viewModel::pauseDownload,
+                        onResumeDownload = viewModel::resumeDownload,
+                        onRemoveDownload = viewModel::removeDownload,
+                        onPauseDownloads = viewModel::pauseDownloads,
+                        onResumeDownloads = viewModel::resumeDownloads,
+                        onRemoveDownloads = viewModel::removeDownloads,
+                        onClearDownloads = viewModel::clearFinishedDownloads,
+                        onPlayDownload = { viewModel.play(it) },
+                        onDownloadOptions = viewModel::setDownloadOptions,
+                        onDownloadSafTree = viewModel::setDownloadSafTree,
+                        onClearAudioCache = viewModel::clearAudioCache,
+                        onResetChannels = viewModel::resetChannels,
+                        onResetCategories = viewModel::resetCategories,
+                        onQuotaDiagnostics = viewModel::showQuotaDiagnostics,
+                        onTextScale = viewModel::setTextScale,
+                        onPlayerShortcuts = viewModel::setPlayerShortcuts,
+                        onSyncHistory = viewModel::setSyncHistory,
+                        onPauseDownloadWithPlayback = viewModel::setPauseDownloadWithPlayback,
+                        onContinueDownloadAfterSleep = viewModel::setContinueDownloadAfterSleep,
+                        onCloseSocial = viewModel::closeSocial,
+                        onOpenUser = viewModel::openUser,
+                        onOpenAlbum = { albumId ->
+                            viewModel.closeSocial()
+                            viewModel.openAlbum(albumId)
+                        },
+                        onExportBackup = viewModel::exportBackup,
+                        onImportBackup = viewModel::importBackup,
+                        smsLogin = remember(viewModel) {
+                            SmsLoginCallbacks(
+                                captchaId = viewModel.geetestConfig()["captcha_id"] as String,
+                                sendSms = { mobile, fields, done ->
+                                    viewModel.sendSms(mobile, fields, done)
+                                },
+                                verifySms = { challenge, code, primary, done ->
+                                    viewModel.verifySms(challenge, code, primary, done)
+                                },
+                                cancel = viewModel::cancelSmsLogin,
+                            )
+                        },
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = userOpen,
+                enter = slideInHorizontally(
+                    animationSpec = tween(durationMillis = 260),
+                    initialOffsetX = { it / 4 },
+                ) + fadeIn(tween(200)),
+                exit = slideOutHorizontally(
+                    animationSpec = tween(durationMillis = 200),
+                    targetOffsetX = { it / 4 },
+                ) + fadeOut(tween(160)),
+            ) {
+                Box(Modifier.fillMaxSize().then(topInset)) {
+                    UserScreen(
+                        state = state,
+                        bottomInset = contentBottom,
+                        onBack = viewModel::closeUser,
+                        onOpenAlbum = { albumId ->
+                            viewModel.closeUser()
+                            viewModel.openAlbum(albumId)
+                        },
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = albumOpen,
+                enter = slideInHorizontally(
+                    animationSpec = tween(durationMillis = 260),
+                    initialOffsetX = { it / 4 },
+                ) + fadeIn(tween(200)),
+                exit = slideOutHorizontally(
+                    animationSpec = tween(durationMillis = 200),
+                    targetOffsetX = { it / 4 },
+                ) + fadeOut(tween(160)),
+            ) {
+                Box(Modifier.fillMaxSize().then(topInset)) {
+                    AlbumScreen(
+                        state = state,
+                        bottomInset = contentBottom,
+                        onBack = viewModel::closeAlbum,
+                        onPlay = viewModel::playAlbum,
+                        onResume = viewModel::playAlbumFrom,
+                        onSubscribe = viewModel::setSubscribed,
+                        onSelectRange = viewModel::setAlbumRange,
+                        onDownload = viewModel::downloadTracks,
+                        onDownloadAlbum = { from, to -> viewModel.downloadOpenAlbum(from, to) },
+                        onAutoDownload = { enabled ->
+                            state.album?.album?.id?.let { id -> viewModel.setAutoDownload(id, enabled) }
+                        },
+                        onOpenAlbum = viewModel::openAlbum,
+                        onOpenComments = viewModel::openAlbumComments,
+                    )
+                }
+            }
+        }
+
+        if (!playerOpen && state.commentsOpen) {
+            CommentsSheet(
+                total = state.commentsTotal,
+                comments = state.comments,
+                loading = state.commentsLoading,
+                error = state.commentsError,
+                hasMore = state.commentsHasMore,
+                onLoadMore = viewModel::loadMoreComments,
+                onRetry = viewModel::retryComments,
+                onDismiss = viewModel::closeComments,
+                scope = state.commentsScope,
+                canSwitchScope = false,
+                hot = state.commentsHot,
+                onSelectHot = viewModel::setCommentsHot,
+            )
+        }
+
+        if (state.updatePrompt) {
+            UpdatePromptDialog(
+                tag = state.updatePromptTag ?: "新版本",
+                progress = state.updateProgress,
+                ready = state.updateReady,
+                notes = state.updateNotes,
+                onDownload = viewModel::downloadUpdate,
+                onInstall = viewModel::installUpdate,
+                onDismiss = viewModel::dismissUpdatePrompt,
+            )
+        }
+
+        SnackbarHost(
+            hostState = snackbar,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = contentBottom),
+        )
+
+        if (playerOpen) {
+            AnimatedVisibility(
+                visible = playerOpen,
+                enter = slideInVertically(
+                    animationSpec = tween(durationMillis = 300),
+                    initialOffsetY = { it },
+                ) + fadeIn(tween(200)),
+                exit = slideOutVertically(
+                    animationSpec = tween(durationMillis = 220),
+                    targetOffsetY = { it },
+                ) + fadeOut(tween(160)),
+            ) {
+                PlayerSheet(
+                    state = state,
+                    positionMs = viewModel.positionMs,
+                    onDismiss = {
+                        playerOpen = false
+                    },
+                    onToggle = viewModel::togglePlayback,
+                    onStop = {
+                        viewModel.stopPlayback()
+                        playerOpen = false
+                    },
+                    onNext = viewModel::next,
+                    onPrevious = viewModel::previous,
+                    onSkip = viewModel::skipBy,
+                    onSeek = viewModel::seekTo,
+                    onSpeedChange = viewModel::setSpeed,
+                    onEffect = viewModel::setEffect,
+                    onEffectStrength = viewModel::setEffectStrength,
+                    onFavorite = viewModel::toggleFavoriteOfPlaying,
+                    isFavorite = state.playing?.let { track -> track.id in state.favoriteIds } == true,
+                    onBookmark = viewModel::saveBookmark,
+                    onSleepTimer = viewModel::setSleepTimer,
+                    onSleepAtTrackEnd = viewModel::setSleepAtTrackEnd,
+                    onVolume = viewModel::setVolume,
+                    onSelectQueue = { index ->
+                        viewModel.playQueue(state.queue, index)
+                    },
+                    onQueueRange = viewModel::setQueueRange,
+                    onOpenAlbum = { albumId ->
+                        playerOpen = false
+                        viewModel.openAlbum(albumId)
+                    },
+                    onSkipTrim = viewModel::setSkipTrim,
+                    onToggleDanmaku = { viewModel.setDanmakuEnabled(!state.danmakuEnabled) },
+                    onDownloadCurrent = viewModel::downloadCurrentTrack,
+                    onDownloadAlbum = { from, to -> viewModel.downloadPlayingAlbum(from, to) },
+                    commentsOpen = state.commentsOpen,
+                    commentsScope = state.commentsScope,
+                    commentsHot = state.commentsHot,
+                    comments = state.comments,
+                    commentsLoading = state.commentsLoading,
+                    commentsError = state.commentsError,
+                    commentsTotal = state.commentsTotal,
+                    commentsHasMore = state.commentsHasMore,
+                    onOpenComments = viewModel::openComments,
+                    onCloseComments = viewModel::closeComments,
+                    onLoadMoreComments = viewModel::loadMoreComments,
+                    onRetryComments = viewModel::retryComments,
+                    onSelectCommentsScope = viewModel::setCommentsScope,
+                    onSelectCommentsHot = viewModel::setCommentsHot,
+                    onSetPlayerShortcuts = viewModel::setPlayerShortcuts,
+                )
+            }
+        }
+
+        // The now-playing page owns the screen: the mini player and the nav pill
+        // would only cover its transport controls.
+        if (!playerOpen) Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.BottomCenter)
+                .graphicsLayer {
+                    translationY = barsOffset / 1.6f
+                    alpha = barsAlpha
+                },
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            if (playerVisible) PlayerBar(
+                state = state,
+                positionMs = viewModel.positionMs,
+                onToggle = viewModel::togglePlayback,
+                onStop = viewModel::stopPlayback,
+                onOpenPlayer = { if (state.playingTitle != null) playerOpen = true },
+                backdrop = backdrop,
+            )
+            FloatingBottomBar(
+                items = navItems,
+                backdrop = backdrop,
+                topPadding = if (playerVisible) 8.dp else 12.dp,
+                selectedIndex = selectedIndex,
+                onItemSelected = { index ->
+                    if (Destination.entries[index] != Destination.Home) viewModel.closeAlbum()
+                    selectedIndex = index
+                },
+            )
+        }
+        }
+    }
+}
+}
+
+/** Title row for the 下载 tab; a back arrow only appears inside one book. */
+@Composable
+private fun DownloadsTabHeader(title: String, onBack: () -> Unit) {
+    val root = title == "下载"
+    androidx.compose.foundation.layout.Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = if (root) 20.dp else 6.dp, end = 16.dp, top = 10.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (!root) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+            }
+        }
+        Text(
+            title,
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+        )
+    }
+}

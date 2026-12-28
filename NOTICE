@@ -1,0 +1,56 @@
+YueTing (悦听)
+===============
+
+This project as a whole is licensed under the GNU Affero General Public
+License v3.0 or later (SPDX: AGPL-3.0-or-later). See LICENSE for the full text.
+
+Upstream and borrowed works
+---------------------------
+
+1. XMPlus
+   https://github.com/teikengstudio/XMPlus
+   License: AGPL-3.0-or-later
+
+   Referenced and adapted in protocol client behavior, refusal/cooldown handling,
+   play-queue album lookup and extension, listening-time pipeline design, durable
+   history-sync queue semantics, and Windows desktop layout structure. XMPlus in
+   turn carries adapted components from XIAOYA Nano and Ximalaya-Downloader-Next.
+
+2. XIAOYA Nano (reusable Ximalaya component as distributed inside XMPlus)
+   Copyright (c) 2026 XIAOYA Nano contributors
+   License: AGPL-3.0-or-later
+   https://github.com/teikengstudio/XMPlus (upstream NOTICE)
+
+3. Ximalaya-Downloader-Next
+   https://github.com/sld272/Ximalaya-Downloader-Next
+   Copyright (c) sld272 and its contributors
+   License: AGPL-3.0-or-later
+
+   SMS/login protocol constants, RSA and SHA-1 login signatures, and Ximalaya
+   request encryption/signing algorithms (including protocol crypto originally
+   in xmly/client.py and related upstream sources) were studied and ported into
+   Kotlin (android .../api/XmlyCrypto.kt, XmlyLogin.kt) and Rust
+   (windows .../api/crypto.rs, login.rs).
+
+4. PiliPlus
+   https://github.com/bggRGjQaUbCoE/PiliPlus
+   License: GPL-3.0
+
+   UI design language inspiration only: Material 3 card grouping, navigation
+   bar/rail visual style, and responsive layout idioms. No PiliPlus branding or
+   Bilibili services are used.
+
+Third-party libraries
+---------------------
+
+- Rust: tauri (MIT/Apache-2.0), reqwest (MIT/Apache-2.0), serde (MIT/Apache-2.0),
+  symphonia (MPL-2.0, used unmodified as a library), mp3lame-encoder (MP3 LAME,
+  LGPL; MP3 encoding support enabled at user request), id3 (MIT), and standard
+  Rust ecosystem crates under MIT/Apache-2.0.
+- Android: Kotlin/Jetpack libraries (Apache-2.0) and AndroidX Media3 (Apache-2.0).
+
+Disclaimer
+----------
+
+This software is an unofficial third-party client and is not affiliated with
+or endorsed by Ximalaya (喜马拉雅).
